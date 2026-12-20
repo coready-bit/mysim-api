@@ -1,0 +1,9 @@
+{
+  "name": "mysim-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "마이심복 무료 서버: 기사별 방문 횟수(Upstash Redis) + 광주 BIS 실시간 위치 중계",
+  "engines": {
+    "node": ">=18"
+  }
+}

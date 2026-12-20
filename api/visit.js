@@ -1,0 +1,131 @@
+// 마이심복 방문 횟수 API
+// - UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN (또는 Vercel KV: KV_REST_API_URL / KV_REST_API_TOKEN)
+// - POST /api/visit  (name 파라미터 또는 JSON body) -> HINCRBY mysim:visits <name> 1
+// - GET  /api/visit?name=... -> 현재 누적 횟수와 전체 맵
+
+const REDIS_KEY = 'mysim:visits';
+
+function cors(res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Cache-Control', 'no-store');
+}
+
+function send(res, status, body) {
+  cors(res);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.status(status).send(JSON.stringify(body));
+}
+
+function cleanName(raw) {
+  return String(raw == null ? '' : raw).replace(/[\s#]/g, '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 20);
+}
+
+function redisCfg() {
+  const url = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '';
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
+  return { url: url.replace(/\/+$/, ''), token };
+}
+
+async function redis(commands) {
+  const { url, token } = redisCfg();
+  if (!url || !token) {
+    const err = new Error('Redis 환경변수가 설정되지 않았습니다.');
+    err.code = 'NO_REDIS';
+    throw err;
+  }
+  const isPipeline = Array.isArray(commands[0]);
+  const body = JSON.stringify(isPipeline ? commands : [commands]);
+  const r = await fetch(url + '/pipeline', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      'Content-Type': 'application/json',
+    },
+    body,
+  });
+  if (!r.ok) {
+    const err = new Error('Redis HTTP ' + r.status);
+    err.code = 'REDIS_HTTP';
+    throw err;
+  }
+  const data = await r.json();
+  if (!Array.isArray(data)) {
+    const err = new Error((data && data.error) || 'Redis 응답 오류');
+    err.code = 'REDIS_ERROR';
+    throw err;
+  }
+  const out = data.map((d) => {
+    if (d && typeof d === 'object' && d.error) {
+      const err = new Error(d.error);
+      err.code = 'REDIS_ERROR';
+      throw err;
+    }
+    return d && typeof d === 'object' && 'result' in d ? d.result : d;
+  });
+  return isPipeline ? out : out[0];
+}
+
+function toAllMap(raw) {
+  const all = {};
+  if (Array.isArray(raw)) {
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      all[String(raw[i])] = Number(raw[i + 1]) || 0;
+    }
+  } else if (raw && typeof raw === 'object') {
+    Object.keys(raw).forEach((k) => { all[k] = Number(raw[k]) || 0; });
+  }
+  return all;
+}
+
+function readBody(req) {
+  if (req.body != null && typeof req.body === 'object') return req.body;
+  if (typeof req.body === 'string' && req.body.trim()) {
+    try { return JSON.parse(req.body); } catch (e) {
+      const out = {};
+      new URLSearchParams(req.body).forEach((v, k) => { out[k] = v; });
+      return out;
+    }
+  }
+  return {};
+}
+
+module.exports = async function handler(req, res) {
+  cors(res);
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    return send(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
+  }
+
+  try {
+    const body = req.method === 'POST' ? readBody(req) : {};
+    const rawName = req.query && req.query.name != null ? req.query.name : body.name;
+    const name = cleanName(Array.isArray(rawName) ? rawName[0] : rawName);
+
+    if (req.method === 'POST') {
+      if (!name) return send(res, 400, { ok: false, error: 'NO_NAME', message: '이름이 필요합니다.' });
+      const [count, rawAll] = await redis([
+        ['HINCRBY', REDIS_KEY, name, 1],
+        ['HGETALL', REDIS_KEY],
+      ]);
+      const all = toAllMap(rawAll);
+      all[name] = Number(count) || all[name] || 1;
+      return send(res, 200, { ok: true, name, count: all[name], all });
+    }
+
+    const rawAll = await redis(['HGETALL', REDIS_KEY]);
+    const all = toAllMap(rawAll);
+    const count = name ? (all[name] || 0) : 0;
+    return send(res, 200, { ok: true, name: name || null, count, all });
+  } catch (e) {
+    return send(res, e && e.code === 'NO_REDIS' ? 500 : 502, {
+      ok: false,
+      error: (e && e.code) || 'SERVER_ERROR',
+      message: (e && e.message) || '서버 오류',
+    });
+  }
+};
