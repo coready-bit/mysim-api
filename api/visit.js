@@ -4,6 +4,22 @@
 // - GET  /api/visit?name=... -> 현재 누적 횟수와 전체 맵
 
 const REDIS_KEY = 'mysim:visits';
+// 접속수 집계에서 영구 제외하는 이름 (관리자 모드 삭제로 쓸 수 없게 됨)
+const BLOCKED_NAMES = ['admin', 'adin'];
+
+function isBlockedName(name) {
+  return BLOCKED_NAMES.indexOf(String(name == null ? '' : name).trim().toLowerCase()) >= 0;
+}
+
+// 저장된 맵에서 차단 이름을 지우고(1회성 정리 포함) 응답 맵에서도 뺀다
+async function dropBlockedFromMap(all) {
+  const stale = Object.keys(all).filter(isBlockedName);
+  if (stale.length) {
+    await redis(['HDEL', REDIS_KEY].concat(stale));
+    stale.forEach((k) => { delete all[k]; });
+  }
+  return all;
+}
 
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -108,17 +124,18 @@ module.exports = async function handler(req, res) {
 
     if (req.method === 'POST') {
       if (!name) return send(res, 400, { ok: false, error: 'NO_NAME', message: '이름이 필요합니다.' });
+      if (isBlockedName(name)) return send(res, 403, { ok: false, error: 'BLOCKED_NAME', message: '사용할 수 없는 이름입니다.' });
       const [count, rawAll] = await redis([
         ['HINCRBY', REDIS_KEY, name, 1],
         ['HGETALL', REDIS_KEY],
       ]);
-      const all = toAllMap(rawAll);
+      const all = await dropBlockedFromMap(toAllMap(rawAll));
       all[name] = Number(count) || all[name] || 1;
       return send(res, 200, { ok: true, name, count: all[name], all });
     }
 
     const rawAll = await redis(['HGETALL', REDIS_KEY]);
-    const all = toAllMap(rawAll);
+    const all = await dropBlockedFromMap(toAllMap(rawAll));
     const count = name ? (all[name] || 0) : 0;
     return send(res, 200, { ok: true, name: name || null, count, all });
   } catch (e) {
