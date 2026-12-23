@@ -72,16 +72,18 @@ async function redis(commands) {
 }
 
 function readBody(req) {
-  if (req.body != null && typeof req.body === 'object') return req.body;
-  if (typeof req.body === 'string' && req.body.trim()) {
+  let b;
+  try { b = req.body; } catch (e) { return { __badJson: true }; }
+  if (b != null && typeof b === 'object') return b;
+  if (typeof b === 'string' && b.trim()) {
     try {
-      const parsed = JSON.parse(req.body);
+      const parsed = JSON.parse(b);
       return parsed && typeof parsed === 'object' ? parsed : {};
     } catch (e) {
       const ct = String((req.headers && (req.headers['content-type'] || req.headers['Content-Type'])) || '');
       if (ct.indexOf('application/json') >= 0) return { __badJson: true };
       const out = {};
-      new URLSearchParams(req.body).forEach((v, k) => { out[k] = v; });
+      new URLSearchParams(b).forEach((v, k) => { out[k] = v; });
       return out;
     }
   }
