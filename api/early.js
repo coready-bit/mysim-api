@@ -16,6 +16,13 @@ function parseJson(raw, fallback) {
   try { return JSON.parse(raw); } catch (e) { return fallback; }
 }
 
+/* ── 임시 일회성 정리 목록 (확인 후 다음 커밋에서 제거) ──
+   2026-12-23 77번 천교 출발 직후 BIS가 도동 종점을 돌려줘 찍힌 가짜 조기도착(40분·38분) 2건 */
+const PURGE_ARRIVE_KEYS = {
+  '2026-12-23|arrive|77|2|4|1|3550': true,
+  '2026-12-23|arrive|77|1|4|1|3552': true,
+};
+
 module.exports = async function handler(req, res) {
   srv.cors(res, 'GET, OPTIONS');
   res.setHeader('Cache-Control', 'no-store');
@@ -36,6 +43,16 @@ module.exports = async function handler(req, res) {
       ['GET', LATEST_KEY],
     ]);
     const bucket = parseJson(dayRaw, null);
+
+    /* 임시 일회성 정리: 지정된 가짜 조기도착 키를 날짜 버킷에서 제거한다 (확인 후 제거) */
+    if (bucket && Array.isArray(bucket.items)) {
+      const kept = bucket.items.filter((it) => !(it && PURGE_ARRIVE_KEYS[it.key]));
+      if (kept.length !== bucket.items.length) {
+        bucket.items = kept;
+        const ttl = Number(await srv.redis(['TTL', DAY_PREFIX + day]));
+        await srv.redis(['SET', DAY_PREFIX + day, JSON.stringify(bucket), 'EX', (ttl > 0 ? ttl : KEEP_DAYS * 86400)]);
+      }
+    }
     const cutoff = core.kstIsoDate(new Date(nowK.getTime() - KEEP_DAYS * 86400000));
     const days = [];
     if (Array.isArray(daysRaw)) {
