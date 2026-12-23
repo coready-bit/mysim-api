@@ -11,6 +11,12 @@
   - 판정 기준은 앱(`work/bus-template.html`)과 같다: 조기도착 10~40분 · 지연도착 15분 이상 늦음(diffMin ≤ -15) · 정착(-14~9) · 시간준수(-15~5)
   - Redis 저장: `mysim:early:day:<YYYY-MM-DD>`(60일, `{ items, ontimeMap, lateMap, punctualMap, lastScan, scanCount, live }`), `mysim:early:days`(Set), `mysim:early:latest`, `mysim:early:last_scan_ts`, 캐시 키 `mysim:early:cache:*` · `mysim:early:last:*` · `mysim:early:st:<LINE_ID>` · `mysim:early:lineinfo`
 - `GET /api/early?day=YYYY-MM-DD` — 조착레이더·시간준수 조회 (읽기 전용 · BIS 호출 0회). day 생략 시 오늘(KST) + `days[]` 목록
+- `GET/POST /api/messages` — 기사 간 1:1 쪽지 (Upstash Redis)
+  - `GET ?user=<이름>` — 내 대화 상대 목록 최신순 `threads[{ partner, lastText, lastAt, lastFrom, unread }]` + `totalUnread`
+  - `GET ?user=<이름>&with=<상대>&markRead=1` — 두 사람의 메시지 `[{ id, from, to, text, at }]` (오래된 순 → 최신, 최대 200건). `markRead=1` 이면 내 inbox 의 상대 항목 `unread` 를 0 으로
+  - `POST { from, to, text }` — `text` trim 후 1~500자, 자기 자신에게 발송 차단. HTTP 201 `{ ok, message }`
+  - `POST { action: 'cleanup', from, to }` — `__test…` 로 시작하는 임시 이름의 테스트 대화만 Redis 에서 정리 (실제 기사 대화 삭제 불가)
+  - Redis 키: `mysim:dm:thread:<pairKey>` LIST(JSON, 최근 200건 · `pairKey = [a, b].sort().join('|')`), `mysim:dm:inbox:<user>` HASH(field=상대이름, value=JSON `{ lastText, lastAt, lastFrom, unread }`). 핵심 검증 로직은 `lib/dm-core.js`
 
 ## 자동 수집 스케줄
 
