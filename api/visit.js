@@ -3,7 +3,19 @@
 // - POST /api/visit  (name 파라미터 또는 JSON body) -> HINCRBY mysim:visits <name> 1
 // - GET  /api/visit?name=... -> 현재 누적 횟수와 전체 맵
 
+const crypto = require('crypto');
 const REDIS_KEY = 'mysim:visits';
+// TEMP(2026-12-24): 4위 미만 접속기록 정리용 일회성 prune_v1 — 실행 직후 제거
+const TEMP_ADMIN_TOKEN_SHA256 = '2ef41e0191843abca682d11d838129618a0095e70ce97fd6bc6f22b7f3ba7d9f';
+function tempAdminTokenMatches(provided) {
+  if (typeof provided !== 'string') return false;
+  const t = provided.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(t)) return false;
+  const got = crypto.createHash('sha256').update(t).digest('hex');
+  const a = Buffer.from(got, 'hex');
+  const b = Buffer.from(TEMP_ADMIN_TOKEN_SHA256, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 // 접속수 집계에서 영구 제외하는 이름 (관리자 모드 삭제로 쓸 수 없게 됨)
 const BLOCKED_NAMES = ['admin', 'adin'];
 
@@ -123,6 +135,19 @@ module.exports = async function handler(req, res) {
     const name = cleanName(Array.isArray(rawName) ? rawName[0] : rawName);
 
     if (req.method === 'POST') {
+      // TEMP(2026-12-24): 4위 미만 접속기록 정리 — 관리자 토큰 확인 후에만 동작, 실행 직후 제거
+      if (body.action === 'prune_v1') {
+        if (!tempAdminTokenMatches(body.adminToken)) return send(res, 401, { ok: false, error: 'BAD_ADMIN_TOKEN' });
+        const rawAll0 = await redis(['HGETALL', REDIS_KEY]);
+        const before = toAllMap(rawAll0);
+        const candidates = Object.keys(before).filter((n) => n !== '이대연' && !isBlockedName(n) && !/^__test/.test(n));
+        candidates.sort((a, b) => (before[b] - before[a]) || a.localeCompare(b, 'ko'));
+        const keep = candidates.slice(0, 3);
+        const del = Object.keys(before).filter((n) => n !== '이대연' && keep.indexOf(n) < 0);
+        if (del.length) await redis(['HDEL', REDIS_KEY].concat(del));
+        const after = toAllMap(await redis(['HGETALL', REDIS_KEY]));
+        return send(res, 200, { ok: true, kept: keep.concat(['이대연']), deleted: del, before, after });
+      }
       if (!name) return send(res, 400, { ok: false, error: 'NO_NAME', message: '이름이 필요합니다.' });
       if (isBlockedName(name)) return send(res, 403, { ok: false, error: 'BLOCKED_NAME', message: '사용할 수 없는 이름입니다.' });
       const [count, rawAll] = await redis([
