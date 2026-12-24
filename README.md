@@ -17,6 +17,14 @@
   - `POST { from, to, text }` — `text` trim 후 1~500자, 자기 자신에게 발송 차단. HTTP 201 `{ ok, message }`
   - `POST { action: 'cleanup', from, to }` — `__test…` 로 시작하는 임시 이름의 테스트 대화만 Redis 에서 정리 (실제 기사 대화 삭제 불가)
   - Redis 키: `mysim:dm:thread:<pairKey>` LIST(JSON, 최근 200건 · `pairKey = [a, b].sort().join('|')`), `mysim:dm:inbox:<user>` HASH(field=상대이름, value=JSON `{ lastText, lastAt, lastFrom, unread }`). 핵심 검증 로직은 `lib/dm-core.js`
+- `GET/POST /api/approvals` — 최초 로그인 관리자(`이대연`) 승인제 (Upstash Redis)
+  - `GET ?action=status&name=<이름>` → `{ ok, name, status: 'approved' | 'pending' | 'rejected' | 'none', requestedAt? }` (이대연은 항상 `approved`)
+  - `POST { action: 'request', name }` → approved/rejected 는 상태 그대로, none·pending 은 `pending` 등록(idempotent, `at` 유지)
+  - 관리자 전용 `POST { action: 'list' | 'approve' | 'reject' | 'revoke' | 'cleanup', name?, adminToken }` (또는 `x-admin-token` 헤더) → `{ ok, pending[], approved[], rejected[], counts }`
+    - `adminToken` 은 서버에서 SHA-256 해시로 비교(`MYSIM_ADMIN_TOKEN_SHA256`, 기본값 = SHA-256(`OWNER_PW_SHA256`)). 토큰 없음/틀림 → 401 `BAD_ADMIN_TOKEN`
+    - `이대연` 은 `OWNER_PROTECTED`(항상 자동 승인 · 거절/해제 불가), `revoke` 는 approved → pending(재승인 대기), `cleanup` 은 `__test…` 이름만 제거
+  - 기존 접속자 자동 시딩: 1회성 플래그 `mysim:approvals:seeded_v1` 가 없을 때 `mysim:visits` 에 기록이 있는 기사(이대연·admin/adin·`__test…` 제외)를 `approved`(`source: 'seed'`)로 등록
+  - Redis 키: `mysim:approvals:approved` / `:pending` / `:rejected` HASH(field=이름, value=JSON `{ at, by, source }`), `mysim:approvals:seeded_v1`. 핵심 로직은 `lib/approvals-core.js`
 
 ## 자동 수집 스케줄
 
@@ -27,3 +35,4 @@
 
 - `GJ_BIS_SERVICE_KEY` — 공공데이터포털 광주 BIS 인증키
 - `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (또는 `KV_REST_API_URL`, `KV_REST_API_TOKEN`) — Vercel Storage(Upstash Redis) 연결 시 자동 등록
+- `MYSIM_ADMIN_TOKEN_SHA256` (선택) — `/api/approvals` 관리자 토큰 검증용 SHA-256 해시. 미설정 시 기본값(클라이언트가 함께 쓰는 `OWNER_PW_SHA256` 값의 SHA-256)을 사용한다. 다른 토큰으로 바꿀 때는 앱(`work/bus-template.html`)의 `adminToken` 도 같은 값으로 바꿔야 한다.
