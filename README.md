@@ -20,9 +20,10 @@
 - `GET/POST /api/approvals` — 최초 로그인 관리자(`이대연`) 승인제 (Upstash Redis)
   - `GET ?action=status&name=<이름>` → `{ ok, name, status: 'approved' | 'pending' | 'rejected' | 'none', requestedAt? }` (이대연은 항상 `approved`)
   - `POST { action: 'request', name }` → approved/rejected 는 상태 그대로, none·pending 은 `pending` 등록(idempotent, `at` 유지)
-  - 관리자 전용 `POST { action: 'list' | 'approve' | 'reject' | 'revoke' | 'cleanup', name?, adminToken }` (또는 `x-admin-token` 헤더) → `{ ok, pending[], approved[], rejected[], counts }`
+  - 관리자 전용 `POST { action: 'list' | 'approve' | 'reject' | 'revoke' | 'cleanup' | 'delete', name?, adminToken }` (또는 `x-admin-token` 헤더) → `{ ok, pending[], approved[], rejected[], counts }`
     - `adminToken` 은 서버에서 SHA-256 해시로 비교(`MYSIM_ADMIN_TOKEN_SHA256`, 기본값 = SHA-256(`OWNER_PW_SHA256`)). 토큰 없음/틀림 → 401 `BAD_ADMIN_TOKEN`
-    - `이대연` 은 `OWNER_PROTECTED`(항상 자동 승인 · 거절/해제 불가), `revoke` 는 approved → pending(재승인 대기), `cleanup` 은 `__test…` 이름만 제거
+    - `이대연` 은 `OWNER_PROTECTED`(항상 자동 승인 · 거절/해제/삭제 불가), `revoke` 는 approved → pending(재승인 대기), `cleanup` 은 `__test…` 이름만 제거
+    - `delete` — 계정 삭제: 해당 이름을 `approved`/`pending`/`rejected` 와 접속수 `mysim:visits` 에서 함께 `HDEL`(되돌릴 수 없음). 지울 기록이 없으면 404 `NOT_FOUND`, 성공 시 `removed { name, approved, pending, rejected, visits }` 포함. 배차·대무 데이터와는 무관
   - 기존 접속자 자동 시딩: 1회성 플래그 `mysim:approvals:seeded_v1` 가 없을 때 `mysim:visits` 에 기록이 있는 기사(이대연·admin/adin·`__test…` 제외)를 `approved`(`source: 'seed'`)로 등록
   - Redis 키: `mysim:approvals:approved` / `:pending` / `:rejected` HASH(field=이름, value=JSON `{ at, by, source }`), `mysim:approvals:seeded_v1`. 핵심 로직은 `lib/approvals-core.js`
 

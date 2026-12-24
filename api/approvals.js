@@ -10,10 +10,12 @@
 //     -> { ok, name, status: 'approved' | 'pending' | 'rejected' | 'none', requestedAt? }
 // - POST /api/approvals { action: 'request', name }
 //     -> { ok, name, status, requestedAt? }  (approved/rejected 는 상태 그대로, pending 은 at 유지)
-// - POST /api/approvals { action: 'list' | 'approve' | 'reject' | 'revoke' | 'cleanup', name?, adminToken }
+// - POST /api/approvals { action: 'list' | 'approve' | 'reject' | 'revoke' | 'cleanup' | 'delete', name?, adminToken }
 //     -> 관리자(이대연) 전용. adminToken 은 SHA-256 해시를 서버에서 비교한다.
-//        list/approve/reject/revoke/cleanup 모두 갱신된 목록 { ok, pending, approved, rejected, counts } 반환
+//        list/approve/reject/revoke/cleanup/delete 모두 갱신된 목록 { ok, pending, approved, rejected, counts } 반환
 // - cleanup: __test… 테스트 이름만 Redis 에서 제거
+// - delete: 계정 삭제 — 승인/대기/거절 레코드와 접속수(mysim:visits) 항목을 함께 HDEL (되돌릴 수 없음).
+//           지울 기록이 없으면 404 NOT_FOUND, 성공 시 removed { name, approved, pending, rejected, visits } 포함
 
 const crypto = require('crypto');
 const core = require('../lib/approvals-core.js');
@@ -261,6 +263,34 @@ async function handleAdmin(action, body, res) {
       ['HSET', core.AP_KEYS.pending, name, JSON.stringify({ at: at, revoked: true, revokedBy: by })],
     ]);
     return send(res, 200, listPayload(await readAllRaw()));
+  }
+
+  if (action === 'delete') {
+    const name = target.name;
+    const [ap, pe, rj, vc] = await redis([
+      ['HGET', core.AP_KEYS.approved, name],
+      ['HGET', core.AP_KEYS.pending, name],
+      ['HGET', core.AP_KEYS.rejected, name],
+      ['HGET', core.AP_KEYS.visits, name],
+    ]);
+    if (ap == null && pe == null && rj == null && vc == null) {
+      return send(res, 404, { ok: false, error: 'NOT_FOUND', message: '삭제할 계정 기록이 없습니다.' });
+    }
+    await redis([
+      ['HDEL', core.AP_KEYS.approved, name],
+      ['HDEL', core.AP_KEYS.pending, name],
+      ['HDEL', core.AP_KEYS.rejected, name],
+      ['HDEL', core.AP_KEYS.visits, name],
+    ]);
+    const payload = listPayload(await readAllRaw());
+    payload.removed = {
+      name: name,
+      approved: ap != null,
+      pending: pe != null,
+      rejected: rj != null,
+      visits: vc != null ? (Number(vc) || 0) : 0,
+    };
+    return send(res, 200, payload);
   }
 
   if (action === 'cleanup') {
