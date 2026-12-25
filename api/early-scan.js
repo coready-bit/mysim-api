@@ -66,7 +66,7 @@ module.exports = async function handler(req, res) {
     if (!force && (nowMin < 300 || nowMin > 1435)) {
       const latest = await getLatest();
       return srv.send(res, 200, Object.assign({
-        ok: true, skipped: true, reason: 'night', day, lastScan: latest ? latest.lastScan : null,
+        ok: true, skipped: true, reason: 'night', day, dayType: core.schDayType(day), lastScan: latest ? latest.lastScan : null,
       }, latest ? {
         scannedRoutes: latest.scannedRoutes, bisCalls: 0, activeBuses: latest.activeBuses,
         nearCount: latest.nearCount, earlyCount: latest.earlyCount, lateCount: latest.lateCount,
@@ -80,7 +80,7 @@ module.exports = async function handler(req, res) {
     if (!force && lastTs && (nowMs - lastTs) < THROTTLE_MS) {
       const latest = await getLatest();
       return srv.send(res, 200, Object.assign({
-        ok: true, skipped: true, reason: 'throttle', day, lastScan: lastTs,
+        ok: true, skipped: true, reason: 'throttle', day, dayType: core.schDayType(day), lastScan: lastTs,
       }, latest ? {
         scannedRoutes: latest.scannedRoutes, bisCalls: 0, activeBuses: latest.activeBuses,
         nearCount: latest.nearCount, earlyCount: latest.earlyCount, lateCount: latest.lateCount,
@@ -91,7 +91,7 @@ module.exports = async function handler(req, res) {
     if (force) lockRes = await srv.redis(['SET', TS_KEY, String(nowMs), 'EX', 55]);
     else lockRes = await srv.redis(['SET', TS_KEY, String(nowMs), 'NX', 'EX', 55]);
     if (!force && lockRes !== 'OK') {
-      return srv.send(res, 200, { ok: true, skipped: true, reason: 'throttle', day, lastScan: lastTs || nowMs });
+      return srv.send(res, 200, { ok: true, skipped: true, reason: 'throttle', day, dayType: core.schDayType(day), lastScan: lastTs || nowMs });
     }
 
     /* ── 배차표·배차이력·시간표 (GitHub Pages → Redis 10분 캐시) ── */
@@ -222,6 +222,7 @@ module.exports = async function handler(req, res) {
       lastScan: nowMs,
       lastScanIso: lastScanIso,
       day: day,
+      dayType: core.schDayType(day),
       scannedRoutes: activeIds.length,
       scannedRouteNames: activeIds.map((id) => entById[id].route),
       bisCalls: bisCalls,

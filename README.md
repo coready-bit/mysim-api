@@ -5,12 +5,14 @@
 - `GET/POST /api/visit` — 기사별 누적 방문 횟수 (Upstash Redis Hash `mysim:visits`)
 - `GET /api/bis?ep=lineInfo|lineStationInfo|busLocationInfo&LINE_ID=...` — 광주 BIS 실시간 위치 중계 (인증키는 서버 환경변수 `GJ_BIS_SERVICE_KEY`)
 - `GET/POST /api/msg` — 관리자(비밀번호 1234) → 기사 메시지 발송·조회·읽음 확인·삭제 (Upstash Redis `mysim:msgs`, 최신순 최대 50건)
-- `GET/POST /api/early-scan` — 조착레이더·시간준수 서버 수집 (55초 스로틀, 심야 05:00~23:55 밖 생략, `?force=1` 로 강제)
+- `GET /api/early-scan` — 조착레이더·시간준수 서버 수집 (55초 스로틀, 심야 05:00~23:55 밖 생략, `?force=1` 로 강제)
   - 배차표·배차이력·시간표는 `https://coready-bit.github.io/coready/data/*.json` 에서 10분 Redis 캐시로 읽는다
   - lineInfo(24h) · lineStationInfo(노선별 24h) · busLocationInfo(현재 운행 회차가 있는 노선만)
   - 판정 기준은 앱(`work/bus-template.html`)과 같다: 조기도착 10~40분 · 지연도착 15분 이상 늦음(diffMin ≤ -15) · 정착(-14~9) · 시간준수(-15~5)
+  - **평일/공휴일 시간표 판정(`schDayType`)**: 토·일요일 + `KR_HOLIDAYS`(대한민국 법정공휴일·대체공휴일, 2026년 22일·2027년 24일) → `holiday`. 응답에 `dayType`(`holiday`|`weekday`)을 포함한다. 앱(`work/bus-template.html`)의 `KR_HOLIDAYS`·`schDayType`과 같은 목록
   - Redis 저장: `mysim:early:day:<YYYY-MM-DD>`(60일, `{ items, ontimeMap, lateMap, punctualMap, lastScan, scanCount, live }`), `mysim:early:days`(Set), `mysim:early:latest`, `mysim:early:last_scan_ts`, 캐시 키 `mysim:early:cache:*` · `mysim:early:last:*` · `mysim:early:st:<LINE_ID>` · `mysim:early:lineinfo`
-- `GET /api/early?day=YYYY-MM-DD` — 조착레이더·시간준수 조회 (읽기 전용 · BIS 호출 0회). day 생략 시 오늘(KST) + `days[]` 목록
+- `GET /api/early?day=YYYY-MM-DD` — 조착레이더·시간준수 조회 (읽기 전용 · BIS 호출 0회). day 생략 시 오늘(KST) + `days[]` 목록. 응답에 `dayType`·`dayTypeLabel`·`holidayName`·`earlyRecalc` 포함
+  - 관리자 전용 `POST /api/early { action: 'recalc-holiday-day', day: 'YYYY-MM-DD', adminToken, force? }` — 공휴일에 평일 시간표로 잘못 저장된 날짜 버킷을 **공휴일 시간표 기준으로 다시 계산해 덮어쓴다**(되돌릴 수 없음, 공휴일이 아니면 400 `NOT_HOLIDAY`). 각 레코드의 스캔 시각(`time`)에 맞는 공휴일 시간표 구간으로 `schedArr`·`diffMin`·`round`·`dir`·`to` 를 다시 채워 조기도착/지연도착/정착/시간준수로 재분류하고, 상세 기록 없는 `ontimeMap` 키는 평일·공휴일 구간이 같을 때만 남긴다. 버킷에 `earlyRecalc` 표식을 남기며, 이미 표식이 있으면 `alreadyRecalculated` 로 응답한다(`force:true` 로만 재실행). `adminToken` 은 `/api/approvals` 와 같은 해시(`MYSIM_ADMIN_TOKEN_SHA256`) 검증
 - `GET/POST /api/messages` — 기사 간 1:1 쪽지 (Upstash Redis)
   - `GET ?user=<이름>` — 내 대화 상대 목록 최신순 `threads[{ partner, lastText, lastAt, lastFrom, unread }]` + `totalUnread`
   - `GET ?user=<이름>&with=<상대>&markRead=1` — 두 사람의 메시지 `[{ id, from, to, text, at }]` (오래된 순 → 최신, 최대 200건). `markRead=1` 이면 내 inbox 의 상대 항목 `unread` 를 0 으로
