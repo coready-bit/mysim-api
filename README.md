@@ -8,7 +8,7 @@
 - `GET /api/early-scan` — 조착레이더·시간준수 서버 수집 (55초 스로틀, 심야 05:00~23:55 밖 생략, `?force=1` 로 강제)
   - 배차표·배차이력·시간표는 `https://coready-bit.github.io/coready/data/*.json` 에서 10분 Redis 캐시로 읽는다
   - lineInfo(24h) · lineStationInfo(노선별 24h) · busLocationInfo(현재 운행 회차가 있는 노선만)
-  - 판정 기준은 앱(`work/bus-template.html`)과 같다: 조기도착 10~40분 · 지연도착 15분 이상 늦음(diffMin ≤ -15) · 정착(-14~9) · 시간준수(-15~5)
+  - 판정 기준은 앱(`work/bus-template.html`)과 같다: 조기도착 8~40분 · 지연도착 15분 이상 늦음(diffMin ≤ -15) · 정착(-14~7) · 시간준수(-15~5)
   - **평일/공휴일 시간표 판정(`schDayType`)**: 토·일요일 + `KR_HOLIDAYS`(대한민국 법정공휴일·대체공휴일, 2026년 22일·2027년 24일) → `holiday`. 응답에 `dayType`(`holiday`|`weekday`)을 포함한다. 앱(`work/bus-template.html`)의 `KR_HOLIDAYS`·`schDayType`과 같은 목록
   - Redis 저장: `mysim:early:day:<YYYY-MM-DD>`(60일, `{ items, ontimeMap, lateMap, punctualMap, lastScan, scanCount, live }`), `mysim:early:days`(Set), `mysim:early:latest`, `mysim:early:last_scan_ts`, 캐시 키 `mysim:early:cache:*` · `mysim:early:last:*` · `mysim:early:st:<LINE_ID>` · `mysim:early:lineinfo`
 - `GET /api/early?day=YYYY-MM-DD` — 조착레이더·시간준수 조회 (읽기 전용 · BIS 호출 0회). day 생략 시 오늘(KST) + `days[]` 목록. 응답에 `dayType`·`dayTypeLabel`·`holidayName`·`earlyRecalc` 포함
