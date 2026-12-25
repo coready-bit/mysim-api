@@ -26,6 +26,14 @@
     - `delete` — 계정 삭제: 해당 이름을 `approved`/`pending`/`rejected` 와 접속수 `mysim:visits` 에서 함께 `HDEL`(되돌릴 수 없음). 지울 기록이 없으면 404 `NOT_FOUND`, 성공 시 `removed { name, approved, pending, rejected, visits }` 포함. 배차·대무 데이터와는 무관
   - 기존 접속자 자동 시딩: 1회성 플래그 `mysim:approvals:seeded_v1` 가 없을 때 `mysim:visits` 에 기록이 있는 기사(이대연·admin/adin·`__test…` 제외)를 `approved`(`source: 'seed'`)로 등록
   - Redis 키: `mysim:approvals:approved` / `:pending` / `:rejected` HASH(field=이름, value=JSON `{ at, by, source }`), `mysim:approvals:seeded_v1`. 핵심 로직은 `lib/approvals-core.js`
+- `GET/POST /api/notices` — 마이심복 공지사항 게시판 (Upstash Redis `mysim:notices` HASH, field=공지 id, value=JSON `{ id, title, body, author, pinned, createdAt, updatedAt }`)
+  - `GET /api/notices` → `{ ok, notices[] }` 고정(`pinned`) 우선 → 최신순(`createdAt` 내림차순). 로그인 기사 누구나 조회
+  - 관리자 전용 `POST { action: 'create' | 'update' | 'delete' | 'pin', adminToken, ... }` (또는 `x-admin-token` 헤더) — `/api/approvals` 와 같은 `MYSIM_ADMIN_TOKEN_SHA256`(timingSafeEqual) 검증, 토큰 없음/틀림 401 `BAD_ADMIN_TOKEN`
+    - `create`: `title`(1~80자)·`body`(1~2000자) 필수, `pinned`(bool, 기본 false), `author`(기본 `이대연`) → 201 `{ ok, notice, notices }`
+    - `update`: `id` + `title`·`body`(필수)·`pinned`(선택) → 200 `{ ok, notice, notices }`
+    - `pin`: `id`, `pinned`(bool) → 200 `{ ok, notice, notices }`
+    - `delete`: `id` → 200 `{ ok, removed, notices }` (없으면 404 `NOT_FOUND`)
+    - 모든 변경 응답에 갱신된 전체 `notices` 목록 포함. 핵심 검증·정렬 로직은 `lib/notices-core.js`
 
 ## 자동 수집 스케줄
 
