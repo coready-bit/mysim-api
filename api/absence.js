@@ -4,7 +4,7 @@
 // - 아이디/비밀번호는 저장하지 않고 이 요청 안에서만 사용한다.
 // - 신청기간(매월 22~25일 추정)이 아니면 최심복이 거부할 수 있다.
 
-const BASE = 'http://sbit.kr';
+const BASE = 'http://211.254.214.65';
 
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -34,7 +34,8 @@ async function req(path, jar, options) {
   const opts = options || {};
   const headers = Object.assign({
     'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
-    Referer: BASE + '/app/index.php',
+    Referer: 'http://sbit.kr/app/index.php',
+    Host: 'sbit.kr',
   }, opts.headers || {});
   const ck = Object.keys(jar).map((k) => k + '=' + jar[k]).join('; ');
   if (ck) headers.Cookie = ck;
@@ -116,7 +117,7 @@ module.exports = async (req, res) => {
 
     r = await req('/app/user_work_test.php', jar, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: BASE + '/app/user_work_test.php' },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: 'http://sbit.kr/app/user_work_test.php' },
       body: formBody({
         work_group: group,
         work_course: course,

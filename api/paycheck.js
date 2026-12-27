@@ -3,7 +3,7 @@
 // - 최심복(sbit.kr)에 대신 로그인해 급여명세서를 읽어온다.
 // - 아이디/비밀번호/생년월일은 저장하지 않고 이 요청 안에서만 사용한다.
 
-const BASE = 'http://sbit.kr';
+const BASE = 'http://211.254.214.65';
 
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -37,7 +37,8 @@ async function req(path, jar, options) {
   const opts = options || {};
   const headers = Object.assign({
     'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
-    Referer: BASE + '/app/index.php',
+    Referer: 'http://sbit.kr/app/index.php',
+    Host: 'sbit.kr',
   }, opts.headers || {});
   const ck = cookieHeader(jar);
   if (ck) headers.Cookie = ck;
@@ -147,7 +148,7 @@ module.exports = async (req, res) => {
         : '/app/paycheck.php?url=';
       r = await req(certPath, jar, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: BASE + '/app/paycheck.php' },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: 'http://sbit.kr/app/paycheck.php' },
         body: formBody({ birth }),
       });
       steps.push({ step: 'certPost', path: certPath, status: r.status, location: r.location, snippet: stripTags(r.text).slice(0, 120) });
