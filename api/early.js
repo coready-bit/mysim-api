@@ -161,8 +161,9 @@ module.exports = async function handler(req, res) {
     let outLate = (b.lateMap && typeof b.lateMap === 'object') ? b.lateMap : {};
     let outPunctual = (b.punctualMap && typeof b.punctualMap === 'object') ? b.punctualMap : {};
     let mismatchFix = null;
-    /* 2026-12-29 10:12 이전 A조 오매칭 잔재는 읽을 때만 걷어 낸다(원장 유지).
-       그날 dispatch-history.json 배차 (route, trip, car4, driver)와 불일치하는 기준 시각 이전 행만 제외. */
+    /* 타 날짜 배차(dispatch.json) 오매칭 잔재는 읽을 때만 걷어 낸다(원장 유지).
+       EARLY_MISMATCH_FILTER[day] 시간 창 안이면서 그날 dispatch-history.json 배차
+       (route, trip, car4, driver)와 불일치하는 행만 제외(2026-12-27~29). */
     if (core.EARLY_MISMATCH_FILTER && core.EARLY_MISMATCH_FILTER[day]) {
       let rosterRows = null;
       try {
@@ -178,7 +179,7 @@ module.exports = async function handler(req, res) {
       outOntime = filtered.ontimeMap;
       outLate = filtered.lateMap;
       outPunctual = filtered.punctualMap;
-      mismatchFix = { beforeTime: filtered.beforeTime, rosterRows: filtered.rosterRows, removed: filtered.removed };
+      mismatchFix = { window: filtered.window, rosterRows: filtered.rosterRows, removed: filtered.removed };
     }
 
     return srv.send(res, 200, {
