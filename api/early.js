@@ -156,6 +156,31 @@ module.exports = async function handler(req, res) {
     };
     const latest = parseJson(latestRaw, null);
 
+    let outItems = Array.isArray(b.items) ? b.items : [];
+    let outOntime = (b.ontimeMap && typeof b.ontimeMap === 'object') ? b.ontimeMap : {};
+    let outLate = (b.lateMap && typeof b.lateMap === 'object') ? b.lateMap : {};
+    let outPunctual = (b.punctualMap && typeof b.punctualMap === 'object') ? b.punctualMap : {};
+    let mismatchFix = null;
+    /* 2026-12-29 10:12 이전 A조 오매칭 잔재는 읽을 때만 걷어 낸다(원장 유지).
+       그날 dispatch-history.json 배차 (route, trip, car4, driver)와 불일치하는 기준 시각 이전 행만 제외. */
+    if (core.EARLY_MISMATCH_FILTER && core.EARLY_MISMATCH_FILTER[day]) {
+      let rosterRows = null;
+      try {
+        const data = await srv.loadSiteData();
+        const hist = data && data.history;
+        const hit = (hist && Array.isArray(hist.dates)) ? hist.dates.filter((x) => x && x.date === day)[0] : null;
+        rosterRows = (hit && Array.isArray(hit.rows)) ? hit.rows : null;
+      } catch (e) { rosterRows = null; }
+      const filtered = core.filterEarlyMismatch(day, {
+        items: outItems, ontimeMap: outOntime, lateMap: outLate, punctualMap: outPunctual,
+      }, rosterRows);
+      outItems = filtered.items;
+      outOntime = filtered.ontimeMap;
+      outLate = filtered.lateMap;
+      outPunctual = filtered.punctualMap;
+      mismatchFix = { beforeTime: filtered.beforeTime, rosterRows: filtered.rosterRows, removed: filtered.removed };
+    }
+
     return srv.send(res, 200, {
       ok: true,
       day: day,
@@ -165,15 +190,16 @@ module.exports = async function handler(req, res) {
       holidayName: core.krHolidayName(day) || '',
       requestedDay: qDay || null,
       days: days,
-      items: Array.isArray(b.items) ? b.items : [],
-      ontimeMap: (b.ontimeMap && typeof b.ontimeMap === 'object') ? b.ontimeMap : {},
-      lateMap: (b.lateMap && typeof b.lateMap === 'object') ? b.lateMap : {},
-      punctualMap: (b.punctualMap && typeof b.punctualMap === 'object') ? b.punctualMap : {},
+      items: outItems,
+      ontimeMap: outOntime,
+      lateMap: outLate,
+      punctualMap: outPunctual,
       lastScan: b.lastScan || null,
       lastScanIso: b.lastScanIso || null,
       scanCount: Number(b.scanCount) || 0,
       live: b.live || null,
       earlyRecalc: b.earlyRecalc || null,
+      mismatchFix: mismatchFix,
       latest: latest,
     });
   } catch (e) {
