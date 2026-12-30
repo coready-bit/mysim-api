@@ -94,7 +94,7 @@ module.exports = async function handler(req, res) {
       return srv.send(res, 200, { ok: true, skipped: true, reason: 'throttle', day, dayType: core.schDayType(day), lastScan: lastTs || nowMs });
     }
 
-    /* ── 배차표·배차이력·시간표 (GitHub Pages → Redis 10분 캐시) ── */
+    /* ── 배차표·시간표(작은 파일만 Redis 캐시) · 배차이력(CDN→모듈 메모리 10분, Redis 캐시 없음) ── */
     const data = await srv.loadSiteData();
     const ctx = {
       dispatch: data.dispatch,

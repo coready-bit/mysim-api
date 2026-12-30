@@ -167,8 +167,8 @@ module.exports = async function handler(req, res) {
     if (core.EARLY_MISMATCH_FILTER && core.EARLY_MISMATCH_FILTER[day]) {
       let rosterRows = null;
       try {
-        const data = await srv.loadSiteData();
-        const hist = data && data.history;
+        /* 그날 rows 만 필요 — dispatch·timetable 은 읽지 않고, 배차이력 축약본(모듈 메모리 캐시)만 본다 */
+        const hist = await srv.loadHistory();
         const hit = (hist && Array.isArray(hist.dates)) ? hist.dates.filter((x) => x && x.date === day)[0] : null;
         rosterRows = (hit && Array.isArray(hit.rows)) ? hit.rows : null;
       } catch (e) { rosterRows = null; }
