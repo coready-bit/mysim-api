@@ -8,7 +8,7 @@
 - `GET /api/early-scan` — 조착레이더·시간준수 서버 수집 (55초 스로틀, 심야 05:00~23:55 밖 생략, `?force=1` 로 강제)
   - 배차표·배차이력·시간표는 `https://coready-bit.github.io/coready/data/*.json` 에서 10분 Redis 캐시로 읽는다
   - lineInfo(24h) · lineStationInfo(노선별 24h) · busLocationInfo(현재 운행 회차가 있는 노선만)
-  - 판정 기준은 앱(`work/bus-template.html`)과 같다: 조기도착 8~40분 · 지연도착 15분 이상 늦음(diffMin ≤ -15) · 정착(-14~7) · 시간준수(-15~7)
+  - 판정 기준은 앱(`work/bus-template.html`)과 같다: 조기도착 8~45분 · 지연도착 15분 이상 늦음(diffMin ≤ -15) · 정착(-14~7) · 시간준수(-15~7)
   - **평일/공휴일 시간표 판정(`schDayType`)**: 토·일요일 + `KR_HOLIDAYS`(대한민국 법정공휴일·대체공휴일, 2026년 22일·2027년 24일) → `holiday`. 응답에 `dayType`(`holiday`|`weekday`)을 포함한다. 앱(`work/bus-template.html`)의 `KR_HOLIDAYS`·`schDayType`과 같은 목록
   - Redis 저장: `mysim:early:day:<YYYY-MM-DD>`(60일, `{ items, ontimeMap, lateMap, punctualMap, earlyDep, lastScan, scanCount, live }`), `mysim:early:days`(Set), `mysim:early:latest`, `mysim:early:last_scan_ts`, 캐시 키 `mysim:early:cache:*` · `mysim:early:last:*` · `mysim:early:st:<LINE_ID>` · `mysim:early:lineinfo`
   - **종점 GPS 2.5km 검증(2026-12-31)**: 광주 BIS `busLocationInfo` 레코드에는 위경도가 없어(CURR_STOP_ID·SEQ 만 옴) `lineStationInfo` 정류장 좌표(`LATITUDE`/`LONGITUDE`)로 현재 정류장 위치를 구하고, 레코드에 위경도(`lat`/`lng` 등)가 오면 그 값을 우선한다. 종점 정류장(`seg 0` = 회차지 `RETURN_FLAG 3` · `seg 1` = 마지막 정류장)과의 Haversine 거리가 2.5km(`EARLY_TERM_MAX_KM`)를 넘으면 `phase='course'`, `note='종점 위치 확인'` 으로 종점 도착 판정을 거부한다(좌표가 없으면 `distKm=null` 로 기존 판정 유지). 종점 정류장까지 실제 도달(`remain 0`)한 조기도착은 `src:'actual'`, 진행률 역산은 `src:'estimated'` 로 저장하며 `actual` 기록은 나중의 `estimated` 로 덮어쓰지 않는다.
