@@ -37,6 +37,13 @@
     - `pin`: `id`, `pinned`(bool) → 200 `{ ok, notice, notices }`
     - `delete`: `id` → 200 `{ ok, removed, notices }` (없으면 404 `NOT_FOUND`)
     - 모든 변경 응답에 갱신된 전체 `notices` 목록 포함. 핵심 검증·정렬 로직은 `lib/notices-core.js`
+- `GET/POST /api/releases` — 마이심복 📋 릴리스 노트 게시판 (Upstash Redis `mysim:releases` STRING(JSON 배열), 최신순 최대 100건, 각 항목 `{ id, date, title, body, createdAt, updatedAt }`)
+  - `GET /api/releases` → `{ ok, items[] }` 날짜 내림차순. 로그인 기사·게스트 누구나 조회 (앱은 탭을 열 때와 저장/수정/삭제 뒤에만 호출 — 폴링 없음)
+  - 관리자(이대연) 전용 `POST { action: 'create' | 'update' | 'delete', adminToken, ... }` (또는 `x-admin-token` 헤더) — `/api/notices` 와 같은 `MYSIM_ADMIN_TOKEN_SHA256`(timingSafeEqual) 검증, 토큰 없음/틀림 401 `BAD_ADMIN_TOKEN`
+    - `create`: `date`(YYYY-MM-DD, 생략 시 오늘 KST)·`title`(1~80자)·`body`(1~2000자) → 201 `{ ok, item, items }`
+    - `update`: `id` + `date`·`title`·`body`(날짜 생략 시 기존 날짜 유지) → 200 `{ ok, item, items }`
+    - `delete`: `id` → 200 `{ ok, removed, items }` (없으면 404 `NOT_FOUND`)
+    - 모든 변경 응답에 갱신된 전체 `items` 목록 포함. 핵심 검증·정렬 로직은 `lib/releases-core.js`
 
 ## 자동 수집 스케줄
 
