@@ -21,14 +21,14 @@
   - `POST { action: 'cleanup', from, to }` — `__test…` 로 시작하는 임시 이름의 테스트 대화만 Redis 에서 정리 (실제 기사 대화 삭제 불가)
   - Redis 키: `mysim:dm:thread:<pairKey>` LIST(JSON, 최근 200건 · `pairKey = [a, b].sort().join('|')`), `mysim:dm:inbox:<user>` HASH(field=상대이름, value=JSON `{ lastText, lastAt, lastFrom, unread }`). 핵심 검증 로직은 `lib/dm-core.js`
 - `GET/POST /api/approvals` — 최초 로그인 관리자(`이대연`) 승인제 (Upstash Redis)
-  - `GET ?action=status&name=<이름>` → `{ ok, name, status: 'approved' | 'pending' | 'rejected' | 'none', requestedAt? }` (이대연은 항상 `approved`)
-  - `POST { action: 'request', name }` → approved/rejected 는 상태 그대로, none·pending 은 `pending` 등록(idempotent, `at` 유지)
-  - 관리자 전용 `POST { action: 'list' | 'approve' | 'reject' | 'revoke' | 'cleanup' | 'delete', name?, adminToken }` (또는 `x-admin-token` 헤더) → `{ ok, pending[], approved[], rejected[], counts }`
+  - `GET ?action=status&name=<이름>` → `{ ok, name, status: 'approved' | 'pending' | 'rejected' | 'none', requestedAt?, hasPhone? }` (이대연은 항상 `approved`; 전화번호 원문은 공개 응답에 싣지 않고 대기 건만 `hasPhone` 불린)
+  - `POST { action: 'request', name, phone }` → approved/rejected 는 상태 그대로, none·pending 은 `pending` 등록(idempotent, `at` 유지). 신규 신청·전화번호 없는 기존 대기 건은 `phone` 필수 — `01` 로 시작하는 10~11자리 국내 번호를 숫자만 남겨 검증·정규화(`010-1234-5678`)하며 빈 값은 400 `NO_PHONE`, 형식 오류는 400 `BAD_PHONE`. 이미 번호가 있는 대기 건은 번호를 다시 보내면 교체, 번호 없이 다시 요청하면 그대로 유지
+  - 관리자 전용 `POST { action: 'list' | 'approve' | 'reject' | 'revoke' | 'cleanup' | 'delete', name?, adminToken }` (또는 `x-admin-token` 헤더) → `{ ok, pending[], approved[], rejected[], counts }` — 각 항목에 `phone`(번호 미등록 기존 기록은 빈 문자열)이 실려 관리자 화면에서 이름 옆에 표시된다. approve/reject/revoke 는 전화번호를 다음 레코드로 그대로 옮긴다
     - `adminToken` 은 서버에서 SHA-256 해시로 비교(`MYSIM_ADMIN_TOKEN_SHA256`, 기본값 = SHA-256(`OWNER_PW_SHA256`)). 토큰 없음/틀림 → 401 `BAD_ADMIN_TOKEN`
     - `이대연` 은 `OWNER_PROTECTED`(항상 자동 승인 · 거절/해제/삭제 불가), `revoke` 는 approved → pending(재승인 대기), `cleanup` 은 `__test…` 이름만 제거
     - `delete` — 계정 삭제: 해당 이름을 `approved`/`pending`/`rejected` 와 접속수 `mysim:visits` 에서 함께 `HDEL`(되돌릴 수 없음). 지울 기록이 없으면 404 `NOT_FOUND`, 성공 시 `removed { name, approved, pending, rejected, visits }` 포함. 배차·대무 데이터와는 무관
   - 기존 접속자 자동 시딩: 1회성 플래그 `mysim:approvals:seeded_v1` 가 없을 때 `mysim:visits` 에 기록이 있는 기사(이대연·admin/adin·`__test…` 제외)를 `approved`(`source: 'seed'`)로 등록
-  - Redis 키: `mysim:approvals:approved` / `:pending` / `:rejected` HASH(field=이름, value=JSON `{ at, by, source }`), `mysim:approvals:seeded_v1`. 핵심 로직은 `lib/approvals-core.js`
+  - Redis 키: `mysim:approvals:approved` / `:pending` / `:rejected` HASH(field=이름, value=JSON `{ at, by, source, phone? }`), `mysim:approvals:seeded_v1`. 핵심 로직은 `lib/approvals-core.js`
 - `GET/POST /api/notices` — 마이심복 공지사항 게시판 (Upstash Redis `mysim:notices` HASH, field=공지 id, value=JSON `{ id, title, body, author, pinned, createdAt, updatedAt }`)
   - `GET /api/notices` → `{ ok, notices[] }` 고정(`pinned`) 우선 → 최신순(`createdAt` 내림차순). 로그인 기사 누구나 조회
   - 관리자 전용 `POST { action: 'create' | 'update' | 'delete' | 'pin', adminToken, ... }` (또는 `x-admin-token` 헤더) — `/api/approvals` 와 같은 `MYSIM_ADMIN_TOKEN_SHA256`(timingSafeEqual) 검증, 토큰 없음/틀림 401 `BAD_ADMIN_TOKEN`

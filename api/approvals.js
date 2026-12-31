@@ -1,15 +1,19 @@
 // 마이심복 최초 로그인 관리자 승인제 API
 // - Upstash Redis REST (visit.js · messages.js 와 동일 방식)
 // - 키 구조
-//   mysim:approvals:approved   HASH  field=기사 이름, value=JSON { at, by, source: 'seed' | 'admin' }
-//   mysim:approvals:pending    HASH  field=기사 이름, value=JSON { at, revoked? }
-//   mysim:approvals:rejected   HASH  field=기사 이름, value=JSON { at, by }
+//   mysim:approvals:approved   HASH  field=기사 이름, value=JSON { at, by, source: 'seed' | 'admin', phone? }
+//   mysim:approvals:pending    HASH  field=기사 이름, value=JSON { at, phone?, revoked? }
+//   mysim:approvals:rejected   HASH  field=기사 이름, value=JSON { at, by, phone? }
+//   phone(2026-12-31): 신규 계정 신청 때 최심복에 등록된 이름·전화번호로 본인 확인 — request 에서 전화번호 필수,
+//   list(관리자 전용)에만 phone 이 실린다. status?name= 은 번호 대신 hasPhone 불린만 돌려준다.
 //   mysim:approvals:seeded_v1  STRING(1회성 플래그) — 기존 접속수(mysim:visits) 기사를 자동 승인으로 시딩
 // - 이대연: 항상 자동 승인 (거절·해제 불가)
 // - GET  /api/approvals?action=status&name=<이름>
-//     -> { ok, name, status: 'approved' | 'pending' | 'rejected' | 'none', requestedAt? }
-// - POST /api/approvals { action: 'request', name }
+//     -> { ok, name, status: 'approved' | 'pending' | 'rejected' | 'none', requestedAt?, hasPhone? }
+// - POST /api/approvals { action: 'request', name, phone }
 //     -> { ok, name, status, requestedAt? }  (approved/rejected 는 상태 그대로, pending 은 at 유지)
+//        새 신청·전화번호 없는 기존 대기 건은 phone 필수(NO_PHONE/BAD_PHONE 400). 이미 전화번호가 있는 대기 건은
+//        번호를 다시 보내면 교체, 번호 없이 다시 요청하면 그대로 유지(구버전 앱 호환).
 // - POST /api/approvals { action: 'list' | 'approve' | 'reject' | 'revoke' | 'cleanup' | 'delete', name?, adminToken }
 //     -> 관리자(이대연) 전용. adminToken 은 SHA-256 해시를 서버에서 비교한다.
 //        list/approve/reject/revoke/cleanup/delete 모두 갱신된 목록 { ok, pending, approved, rejected, counts } 반환
@@ -130,6 +134,17 @@ async function readAllRaw() {
   ]);
 }
 
+// 승인/거절/해제로 옮길 때 전화번호를 잃지 않도록 레코드에서 phone 을 꺼낸다(여러 후보 중 첫 유효값)
+function phoneFromEntries() {
+  for (let i = 0; i < arguments.length; i++) {
+    const e = core.apParseEntry(arguments[i]) || {};
+    if (!e.phone) continue;
+    const pv = core.apValidPhone(e.phone);
+    if (pv.ok) return pv.phone;
+  }
+  return '';
+}
+
 function listPayload(raw) {
   const list = core.apBuildList(raw[0], raw[1], raw[2]);
   return {
@@ -191,6 +206,7 @@ async function handleStatus(req, res) {
   const st = core.apStatusOf(name, maps);
   const out = { ok: true, name: name, status: st.status };
   if (st.requestedAt) out.requestedAt = st.requestedAt;
+  if (st.status === 'pending') out.hasPhone = !!st.hasPhone;
   return send(res, 200, out);
 }
 
@@ -207,18 +223,32 @@ async function handleRequest(body, res) {
   ]);
   if (ap != null) return send(res, 200, { ok: true, name: name, status: 'approved' });
   if (rj != null) return send(res, 200, { ok: true, name: name, status: 'rejected' });
-  let requestedAt = '';
-  if (pe != null) {
-    const e = core.apParseEntry(pe) || {};
-    requestedAt = e.at || '';
-    // 이미 대기 중 — at 유지(idempotent)
-    const out = { ok: true, name: name, status: 'pending' };
-    if (requestedAt) out.requestedAt = requestedAt;
-    return send(res, 200, out);
+  const entry = pe != null ? (core.apParseEntry(pe) || {}) : null;
+  const rawPhone = body.phone == null ? '' : String(body.phone).trim();
+  const pv = core.apValidPhone(rawPhone);
+  if (!pv.ok) {
+    // 이미 전화번호가 등록된 대기 건에 번호 없이 다시 요청 → 그대로 대기 유지(idempotent · 구버전 앱 호환)
+    if (entry && !rawPhone) {
+      const existing = core.apValidPhone(entry.phone || '');
+      if (existing.ok) {
+        const out = { ok: true, name: name, status: 'pending' };
+        if (entry.at) out.requestedAt = entry.at;
+        return send(res, 200, out);
+      }
+    }
+    return send(res, pv.status, { ok: false, error: pv.error, message: pv.message });
   }
-  requestedAt = new Date().toISOString();
-  await redis(['HSET', core.AP_KEYS.pending, name, JSON.stringify({ at: requestedAt })]);
-  return send(res, 200, { ok: true, name: name, status: 'pending', requestedAt: requestedAt });
+  let requestedAt = '';
+  if (entry) {
+    // 이미 대기 중 — at·revoked 등 기존 필드 유지, 전화번호만 최신 값으로 저장
+    requestedAt = entry.at || new Date().toISOString();
+    const next = Object.assign({}, entry, { at: requestedAt, phone: pv.phone });
+    await redis(['HSET', core.AP_KEYS.pending, name, JSON.stringify(next)]);
+  } else {
+    requestedAt = new Date().toISOString();
+    await redis(['HSET', core.AP_KEYS.pending, name, JSON.stringify({ at: requestedAt, phone: pv.phone })]);
+  }
+  return send(res, 200, { ok: true, name: name, status: 'pending', requestedAt: requestedAt, hasPhone: true });
 }
 
 async function handleAdmin(action, body, res) {
@@ -234,8 +264,16 @@ async function handleAdmin(action, body, res) {
 
   if (action === 'approve') {
     const name = target.name;
+    const [curAp, pe, rj] = await redis([
+      ['HGET', core.AP_KEYS.approved, name],
+      ['HGET', core.AP_KEYS.pending, name],
+      ['HGET', core.AP_KEYS.rejected, name],
+    ]);
+    const rec = { at: at, by: by, source: 'admin' };
+    const phone = phoneFromEntries(pe, rj, curAp);
+    if (phone) rec.phone = phone;
     await redis([
-      ['HSET', core.AP_KEYS.approved, name, JSON.stringify({ at: at, by: by, source: 'admin' })],
+      ['HSET', core.AP_KEYS.approved, name, JSON.stringify(rec)],
       ['HDEL', core.AP_KEYS.pending, name],
       ['HDEL', core.AP_KEYS.rejected, name],
     ]);
@@ -244,8 +282,16 @@ async function handleAdmin(action, body, res) {
 
   if (action === 'reject') {
     const name = target.name;
+    const [curAp, pe, rj] = await redis([
+      ['HGET', core.AP_KEYS.approved, name],
+      ['HGET', core.AP_KEYS.pending, name],
+      ['HGET', core.AP_KEYS.rejected, name],
+    ]);
+    const rec = { at: at, by: by };
+    const phone = phoneFromEntries(pe, curAp, rj);
+    if (phone) rec.phone = phone;
     await redis([
-      ['HSET', core.AP_KEYS.rejected, name, JSON.stringify({ at: at, by: by })],
+      ['HSET', core.AP_KEYS.rejected, name, JSON.stringify(rec)],
       ['HDEL', core.AP_KEYS.pending, name],
       ['HDEL', core.AP_KEYS.approved, name],
     ]);
@@ -258,9 +304,12 @@ async function handleAdmin(action, body, res) {
     if (cur == null) {
       return send(res, 404, { ok: false, error: 'NOT_APPROVED', message: '승인 완료된 기사가 아닙니다.' });
     }
+    const rec = { at: at, revoked: true, revokedBy: by };
+    const phone = phoneFromEntries(cur);
+    if (phone) rec.phone = phone;
     await redis([
       ['HDEL', core.AP_KEYS.approved, name],
-      ['HSET', core.AP_KEYS.pending, name, JSON.stringify({ at: at, revoked: true, revokedBy: by })],
+      ['HSET', core.AP_KEYS.pending, name, JSON.stringify(rec)],
     ]);
     return send(res, 200, listPayload(await readAllRaw()));
   }
