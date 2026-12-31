@@ -53,6 +53,7 @@ function bucketCounts(b) {
     ontimeMap: b.ontimeMap && typeof b.ontimeMap === 'object' ? Object.keys(b.ontimeMap).length : 0,
     lateMap: b.lateMap && typeof b.lateMap === 'object' ? Object.keys(b.lateMap).length : 0,
     punctualMap: b.punctualMap && typeof b.punctualMap === 'object' ? Object.keys(b.punctualMap).length : 0,
+    earlyDep: b.earlyDep && typeof b.earlyDep === 'object' ? Object.keys(b.earlyDep).length : 0,
   };
 }
 
@@ -151,7 +152,7 @@ module.exports = async function handler(req, res) {
     days.sort().reverse();
 
     const b = bucket || {
-      items: [], ontimeMap: {}, lateMap: {}, punctualMap: {},
+      items: [], ontimeMap: {}, lateMap: {}, punctualMap: {}, earlyDep: {},
       lastScan: null, lastScanIso: null, scanCount: 0, live: null,
     };
     const latest = parseJson(latestRaw, null);
@@ -195,6 +196,7 @@ module.exports = async function handler(req, res) {
       ontimeMap: outOntime,
       lateMap: outLate,
       punctualMap: outPunctual,
+      earlyDep: core.earlyDepList(b),
       lastScan: b.lastScan || null,
       lastScanIso: b.lastScanIso || null,
       scanCount: Number(b.scanCount) || 0,

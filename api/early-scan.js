@@ -21,7 +21,7 @@ const THROTTLE_MS = 55000;
 const KEEP_DAYS = 60;
 
 function emptyBucket() {
-  return { items: [], ontimeMap: {}, lateMap: {}, punctualMap: {}, lastScan: null, scanCount: 0, live: null };
+  return { items: [], ontimeMap: {}, lateMap: {}, punctualMap: {}, earlyDep: {}, lastScan: null, scanCount: 0, live: null };
 }
 function parseJson(raw, fallback) {
   if (!raw) return fallback;
@@ -71,6 +71,7 @@ module.exports = async function handler(req, res) {
         scannedRoutes: latest.scannedRoutes, bisCalls: 0, activeBuses: latest.activeBuses,
         nearCount: latest.nearCount, earlyCount: latest.earlyCount, lateCount: latest.lateCount,
         ontimeCount: latest.ontimeCount, punctualCount: latest.punctualCount,
+        earlyDepCount: latest.earlyDepCount, earlyDepTotal: latest.earlyDepTotal,
       } : {}));
     }
 
@@ -85,6 +86,7 @@ module.exports = async function handler(req, res) {
         scannedRoutes: latest.scannedRoutes, bisCalls: 0, activeBuses: latest.activeBuses,
         nearCount: latest.nearCount, earlyCount: latest.earlyCount, lateCount: latest.lateCount,
         ontimeCount: latest.ontimeCount, punctualCount: latest.punctualCount,
+        earlyDepCount: latest.earlyDepCount, earlyDepTotal: latest.earlyDepTotal,
       } : {}));
     }
     let lockRes;
@@ -209,6 +211,7 @@ module.exports = async function handler(req, res) {
     if (!bucket.ontimeMap || typeof bucket.ontimeMap !== 'object') bucket.ontimeMap = {};
     if (!bucket.lateMap || typeof bucket.lateMap !== 'object') bucket.lateMap = {};
     if (!bucket.punctualMap || typeof bucket.punctualMap !== 'object') bucket.punctualMap = {};
+    if (!bucket.earlyDep || typeof bucket.earlyDep !== 'object') bucket.earlyDep = {};
 
     core.earlyCommitInto(bucket, liveItems, ctx);
     bucket.lastScan = nowMs;
@@ -233,6 +236,8 @@ module.exports = async function handler(req, res) {
       lateCount: counts.lateCount,
       ontimeCount: counts.ontimeCount,
       punctualCount: counts.punctualCount,
+      earlyDepCount: counts.earlyDepCount,
+      earlyDepTotal: Object.keys(bucket.earlyDep).length,
       itemsTotal: bucket.items.length,
       ontimeTotal: Object.keys(bucket.ontimeMap).length,
       lateTotal: Object.keys(bucket.lateMap).length,
