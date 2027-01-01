@@ -17,11 +17,12 @@ const TS_KEY = 'mysim:early:last_scan_ts';
 const LINEINFO_KEY = 'mysim:early:lineinfo';
 const ST_PREFIX = 'mysim:early:st:';
 const DAY_PREFIX = 'mysim:early:day:';
+const DELAY_STATS_KEY = 'mysim:early:delayStats';
 const THROTTLE_MS = 55000;
 const KEEP_DAYS = 60;
 
 function emptyBucket() {
-  return { items: [], ontimeMap: {}, lateMap: {}, punctualMap: {}, earlyDep: {}, lastScan: null, scanCount: 0, live: null };
+  return { items: [], ontimeMap: {}, lateMap: {}, punctualMap: {}, earlyDep: {}, earlyDepPending: {}, lastScan: null, scanCount: 0, live: null };
 }
 function parseJson(raw, fallback) {
   if (!raw) return fallback;
@@ -205,15 +206,34 @@ module.exports = async function handler(req, res) {
     const analyzed = core.earlyAnalyze(lines, ref, ctx);
     const liveItems = analyzed.items;
 
+    let latestDelayStore = null;
     const dayKey = DAY_PREFIX + day;
-    const bucket = parseJson(await srv.redis(['GET', dayKey]), null) || emptyBucket();
+    /* 날짜 버킷 + 전역 정체 통계 키를 한 파이프라인으로 읽는다(추가 왕복 0) */
+    const bucketRes = await srv.redis([['GET', dayKey], ['GET', DELAY_STATS_KEY]]);
+    const bucket = parseJson(bucketRes[0], null) || emptyBucket();
     if (!Array.isArray(bucket.items)) bucket.items = [];
     if (!bucket.ontimeMap || typeof bucket.ontimeMap !== 'object') bucket.ontimeMap = {};
     if (!bucket.lateMap || typeof bucket.lateMap !== 'object') bucket.lateMap = {};
     if (!bucket.punctualMap || typeof bucket.punctualMap !== 'object') bucket.punctualMap = {};
     if (!bucket.earlyDep || typeof bucket.earlyDep !== 'object') bucket.earlyDep = {};
+    if (!bucket.earlyDepPending || typeof bucket.earlyDepPending !== 'object') bucket.earlyDepPending = {};
 
     core.earlyCommitInto(bucket, liveItems, ctx);
+
+    /* 노선별 정체/지연 통계 자체 축적(2027-01-02~) — 값이 새로 추가·변경된 경우에만 SET */
+    let delayStoreChanged = false;
+    if (day >= core.EARLY_FAIR_FROM_DAY) {
+      const delayStore = parseJson(bucketRes[1], null) || { entries: {}, applied: {} };
+      if (!delayStore.entries || typeof delayStore.entries !== 'object') delayStore.entries = {};
+      if (!delayStore.applied || typeof delayStore.applied !== 'object') delayStore.applied = {};
+      const pruned = core.earlyDelayStatsPrune(delayStore, day);
+      const applied = core.earlyDelayStatsApply(delayStore, day, liveItems);
+      delayStoreChanged = applied || pruned;
+      if (delayStoreChanged) delayStore.updatedAt = nowMs;
+      if (delayStoreChanged) {
+        latestDelayStore = delayStore;
+      }
+    }
     bucket.lastScan = nowMs;
     bucket.lastScanIso = lastScanIso;
     bucket.scanCount = (Number(bucket.scanCount) || 0) + 1;
@@ -253,6 +273,7 @@ module.exports = async function handler(req, res) {
       ['SADD', DAYS_SET, day],
       ['SET', LATEST_KEY, JSON.stringify(latest), 'EX', 604800],
     ];
+    if (latestDelayStore) cmds.push(['SET', DELAY_STATS_KEY, JSON.stringify(latestDelayStore)]);
     if (Array.isArray(oldDays)) {
       oldDays.forEach((d) => {
         if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && d < cutoff) cmds.push(['SREM', DAYS_SET, d]);

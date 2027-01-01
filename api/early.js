@@ -13,6 +13,7 @@ const srv = require('../lib/early-server.js');
 const DAYS_SET = 'mysim:early:days';
 const DAY_PREFIX = 'mysim:early:day:';
 const LATEST_KEY = 'mysim:early:latest';
+const DELAY_STATS_KEY = 'mysim:early:delayStats';
 const KEEP_DAYS = 60;
 
 // 관리자 토큰 검증용 해시 — 토큰 원문은 저장하지 않는다.
@@ -132,6 +133,25 @@ module.exports = async function handler(req, res) {
     const nowMs = Date.now();
     const nowK = core.kstNowDate(nowMs);
     const today = core.kstIsoDate(nowK);
+    /* ── 정체/지연 통계 별도 조회(축적 전용) — GET /api/early?view=delay
+       기본 day 버킷 응답과 분리해 대역폭을 늘리지 않는다. */
+    const view = String((req.query && (req.query.view || req.query.action)) || '').toLowerCase();
+    if (view === 'delay' || view === 'congestion') {
+      const dsRaw = await srv.redis(['GET', DELAY_STATS_KEY]);
+      const store = parseJson(dsRaw, null) || { entries: {}, applied: {}, updatedAt: null };
+      const stats = core.earlyDelayStatsList(store);
+      let totalSamples = 0;
+      stats.forEach((x) => { totalSamples += (Number(x.count) || 0); });
+      return srv.send(res, 200, {
+        ok: true,
+        view: 'delay',
+        day: today,
+        updatedAt: store.updatedAt || null,
+        totalSamples: totalSamples,
+        stats: stats,
+        entries: (store.entries && typeof store.entries === 'object') ? store.entries : {},
+      });
+    }
     const qDay = String((req.query && req.query.day) || '').trim();
     const day = /^\d{4}-\d{2}-\d{2}$/.test(qDay) ? qDay : today;
 
