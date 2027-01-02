@@ -47,10 +47,14 @@
     - 모든 변경 응답에 갱신된 전체 `notices` 목록 포함. 핵심 검증·정렬 로직은 `lib/notices-core.js`
 - `GET/POST /api/releases` — 마이심복 📋 릴리스 노트 게시판 (Upstash Redis `mysim:releases` STRING(JSON 배열), 최신순 최대 100건, 각 항목 `{ id, date, title, body, createdAt, updatedAt }`)
   - `GET /api/releases` → `{ ok, items[] }` 날짜 내림차순. 로그인 기사·게스트 누구나 조회 (앱은 탭을 열 때와 저장/수정/삭제 뒤에만 호출 — 폴링 없음)
+    - `x-admin-token` 헤더(또는 `?adminToken=`)가 유효한 관리자(이대연)에게만 `reads: { [releaseId]: [읽은 사람 이름...] }` 를 함께 반환. 일반 GET 응답에는 읽은 사람 이름을 절대 넣지 않는다. 목록(`GET mysim:releases`)과 읽음 기록(`HGETALL mysim:releaseReads`)을 pipeline 1회로 읽는다.
+  - 읽음 기록 `POST /api/releases { action: 'read', reader, ids: [releaseId...] }` — 로그인 기사 누구나(관리자 토큰 불필요). Redis HASH `mysim:releaseReads`(field = releaseId, value = JSON 배열 `[이름...]`, 읽은 순서·중복 없음·최대 200명)에 이름을 더한다.
+    - `reader` 는 공백·`#`·제어문자 제거 후 최대 20자. `admin`·`adin` 은 200 `{ ok: true, skipped: true }` 로 무시. 없는 릴리스 id·잘못된 id 는 무시.
+    - 응답은 `{ ok: true, updated: <새로 이름이 더해진 릴리스 개수> }` 만(items 미포함 — 대역폭 절약). 이미 읽은 사람이 다시 호출하면 `updated: 0` (쓰기 없음)
   - 관리자(이대연) 전용 `POST { action: 'create' | 'update' | 'delete', adminToken, ... }` (또는 `x-admin-token` 헤더) — `/api/notices` 와 같은 `MYSIM_ADMIN_TOKEN_SHA256`(timingSafeEqual) 검증, 토큰 없음/틀림 401 `BAD_ADMIN_TOKEN`
     - `create`: `date`(YYYY-MM-DD, 생략 시 오늘 KST)·`title`(1~80자)·`body`(1~2000자) → 201 `{ ok, item, items }`
     - `update`: `id` + `date`·`title`·`body`(날짜 생략 시 기존 날짜 유지) → 200 `{ ok, item, items }`
-    - `delete`: `id` → 200 `{ ok, removed, items }` (없으면 404 `NOT_FOUND`)
+    - `delete`: `id` → 200 `{ ok, removed, items }` (없으면 404 `NOT_FOUND`) · 그 릴리스의 읽음 기록도 `HDEL mysim:releaseReads <id>`
     - 모든 변경 응답에 갱신된 전체 `items` 목록 포함. 핵심 검증·정렬 로직은 `lib/releases-core.js`
 
 ## 자동 수집 스케줄

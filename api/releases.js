@@ -3,6 +3,11 @@
 // - 키: mysim:releases  STRING(JSON 배열)  [{ id, date, title, body, createdAt, updatedAt }] 최신순(날짜 내림차순) 최대 100건
 // - GET  /api/releases
 //     -> { ok: true, items: [{ id, date, title, body, createdAt, updatedAt }] } (최신순). 로그인 기사·게스트 누구나 조회 가능.
+//     -> x-admin-token 헤더(또는 ?adminToken=)가 유효한 관리자(이대연)에게만 reads: { [id]: [읽은 사람 이름...] } 를 함께 돌려준다.
+//        일반 GET 에는 읽은 사람 이름을 절대 넣지 않는다.
+// - POST /api/releases { action: 'read', reader, ids }
+//     -> 로그인 기사 누구나(관리자 토큰 불필요). Redis HASH mysim:releaseReads{ releaseId: JSON[이름...] } 에 읽은 사람 이름을 기록.
+//        admin/adin 차단 이름 → 200 { ok: true, skipped: true } · 응답은 { ok: true, updated: <개수> } (items 미포함 — 대역폭 절약)
 // - POST /api/releases { action: 'create' | 'update' | 'delete', adminToken, ... }
 //     -> 관리자(이대연) 전용. adminToken 은 SHA-256 해시를 서버에서 비교한다(timingSafeEqual) — /api/notices 와 같은 값.
 //        create: { date?(YYYY-MM-DD, 생략 시 오늘 KST), title(1~80자), body(1~2000자) } -> 201 { ok, item, items }
@@ -123,9 +128,61 @@ async function writeList(items) {
   await redis(['SET', core.RV_KEY, JSON.stringify(items)]);
 }
 
-async function handleGet(res) {
-  const items = await readList();
-  return send(res, 200, { ok: true, items });
+function getAdminToken(req) {
+  const headerToken = req.headers && (req.headers['x-admin-token'] || req.headers['X-Admin-Token']);
+  if (headerToken != null) return headerToken;
+  let q = req.query && req.query.adminToken;
+  if (q == null && req.url) {
+    try { q = new URL(req.url, 'http://localhost').searchParams.get('adminToken'); } catch (e) { q = null; }
+  }
+  if (Array.isArray(q)) q = q[0];
+  return q != null ? q : '';
+}
+
+async function handleGet(req, res) {
+  // 목록 + 읽음 기록을 한 번의 pipeline 으로 읽는다
+  const [rawList, rawReads] = await redis([
+    ['GET', core.RV_KEY],
+    ['HGETALL', core.RV_READS_KEY],
+  ]);
+  const items = core.rvParseList(rawList);
+  if (!adminTokenMatches(getAdminToken(req))) return send(res, 200, { ok: true, items });
+  const allReads = core.rvParseReads(rawReads);
+  const reads = {};
+  items.forEach(function (it) { reads[it.id] = allReads[it.id] || []; });
+  return send(res, 200, { ok: true, items, reads });
+}
+
+// 읽음 기록 — 로그인한 기사가 #releases 탭을 열 때 한 번 호출한다(관리자 토큰 불필요)
+async function handleRead(body, res) {
+  const reader = core.rvCleanReader(body.reader);
+  if (!reader) {
+    return send(res, 400, { ok: false, error: 'NO_READER', message: '읽은 사람 이름이 필요합니다.' });
+  }
+  if (core.rvReaderBlocked(reader)) return send(res, 200, { ok: true, skipped: true });
+  const rawIds = Array.isArray(body.ids) ? body.ids : (typeof body.ids === 'string' ? [body.ids] : []);
+  const ids = [];
+  rawIds.slice(0, core.RV_MAX).forEach(function (x) {
+    const id = String(x == null ? '' : x);
+    if (core.rvValidId(id) && ids.indexOf(id) < 0) ids.push(id);
+  });
+  if (!ids.length) return send(res, 200, { ok: true, updated: 0 });
+
+  const [rawList, rawReads] = await redis([
+    ['GET', core.RV_KEY],
+    ['HGETALL', core.RV_READS_KEY],
+  ]);
+  const items = core.rvParseList(rawList);
+  const existingIds = items.map(function (it) { return it.id; });
+  const cur = core.rvParseReads(rawReads);
+  const merged = core.rvMergeReads(cur, existingIds, ids, reader);
+  const changed = Object.keys(merged.updates);
+  if (changed.length) {
+    await redis(changed.map(function (id) {
+      return ['HSET', core.RV_READS_KEY, id, JSON.stringify(merged.updates[id])];
+    }));
+  }
+  return send(res, 200, { ok: true, updated: changed.length });
 }
 
 async function handleAdmin(action, body, res) {
@@ -163,6 +220,8 @@ async function handleAdmin(action, body, res) {
     const r = core.rvRemove(items, id);
     if (!r.ok) return send(res, r.status || 404, { ok: false, error: r.error, message: r.message });
     await writeList(r.items);
+    // 삭제한 릴리스의 읽음 기록도 함께 지운다
+    await redis(['HDEL', core.RV_READS_KEY, id]);
     return send(res, 200, { ok: true, removed: id, items: r.items });
   }
 
@@ -180,18 +239,18 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    if (req.method === 'GET') return await handleGet(res);
+    if (req.method === 'GET') return await handleGet(req, res);
 
     const body = readBody(req);
     if (body.__badJson) {
       return send(res, 400, { ok: false, error: 'BAD_JSON', message: '요청 본문(JSON)을 읽을 수 없습니다.' });
     }
     const action = String(body.action || 'create').trim() || 'create';
+    if (action === core.RV_READ_ACTION) return await handleRead(body, res);
     if (core.RV_ADMIN_ACTIONS.indexOf(action) < 0) {
       return send(res, 400, { ok: false, error: 'BAD_ACTION', message: '지원하지 않는 action 입니다.' });
     }
-    const headerToken = req.headers && (req.headers['x-admin-token'] || req.headers['X-Admin-Token']);
-    const token = body.adminToken != null ? body.adminToken : headerToken;
+    const token = body.adminToken != null ? body.adminToken : getAdminToken(req);
     if (!adminTokenMatches(token)) {
       return send(res, 401, { ok: false, error: 'BAD_ADMIN_TOKEN', message: '관리자 인증에 실패했습니다.' });
     }
