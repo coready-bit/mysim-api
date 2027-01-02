@@ -5,5 +5,8 @@
   "description": "마이심복 무료 서버: 기사별 방문 횟수(Upstash Redis) + 광주 BIS 실시간 위치·조착레이더/시간준수 자동 수집 중계",
   "engines": {
     "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/"
   }
 }

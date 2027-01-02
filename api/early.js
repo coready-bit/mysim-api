@@ -224,6 +224,8 @@ module.exports = async function handler(req, res) {
       earlyRecalc: b.earlyRecalc || null,
       mismatchFix: mismatchFix,
       latest: latest,
+      /* 마지막 스캔의 노선 수신 커버리지(선택 필드 — 예전 latest 에 없으면 null, 기존 스키마 불변) */
+      routeCoverage: (latest && latest.routeCoverage) || null,
     });
   } catch (e) {
     const code = (e && e.code) || 'SERVER_ERROR';

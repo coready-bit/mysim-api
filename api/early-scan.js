@@ -4,8 +4,9 @@
 // - lineInfo(24h 캐시) · lineStationInfo(노선별 24h 캐시) · busLocationInfo(현재 운행 중인 회차가 있는 노선만) 호출
 // - work/bus-template.html 의 earlyAnalyze 와 같은 기준으로 판정해 Upstash Redis 에 날짜별로 저장
 //   · mysim:early:day:<YYYY-MM-DD>  (items, ontimeMap, lateMap, punctualMap, lastScan, scanCount, live)
-//   · mysim:early:days (Set)        · mysim:early:latest (마지막 스캔 요약)
+//   · mysim:early:days (Set)        · mysim:early:latest (마지막 스캔 요약 + routeCoverage)
 //   · mysim:early:last_scan_ts      · mysim:early:cache:* (데이터 10분 캐시)
+//   · 노선별 busLocationInfo 는 srv.bisCall 재시도(0.25초 × 최대 2회) 후 결과를 routeCoverage { ok, total, failed, retried, retries } 로 남긴다
 
 const core = require('../lib/early-core.js');
 const srv = require('../lib/early-server.js');
@@ -73,6 +74,7 @@ module.exports = async function handler(req, res) {
         nearCount: latest.nearCount, earlyCount: latest.earlyCount, lateCount: latest.lateCount,
         ontimeCount: latest.ontimeCount, punctualCount: latest.punctualCount,
         earlyDepCount: latest.earlyDepCount, earlyDepTotal: latest.earlyDepTotal,
+        routeCoverage: latest.routeCoverage || null,
       } : {}));
     }
 
@@ -88,6 +90,7 @@ module.exports = async function handler(req, res) {
         nearCount: latest.nearCount, earlyCount: latest.earlyCount, lateCount: latest.lateCount,
         ontimeCount: latest.ontimeCount, punctualCount: latest.punctualCount,
         earlyDepCount: latest.earlyDepCount, earlyDepTotal: latest.earlyDepTotal,
+        routeCoverage: latest.routeCoverage || null,
       } : {}));
     }
     let lockRes;
@@ -177,11 +180,14 @@ module.exports = async function handler(req, res) {
 
     /* ── busLocationInfo: 현재 운행 중인 회차가 있는 노선만 ── */
     const locIds = activeIds.filter((id) => !!stByLine[id]);
+    const locStats = {};
     const locResults = await srv.pool(locIds.map((id) => async () => {
       bisCalls++;
-      const resp = await srv.bisCall(key, 'busLocationInfo', id);
+      const st = { attempts: 1, retries: 0 };
+      locStats[id] = st;
+      const resp = await srv.bisCall(key, 'busLocationInfo', id, { stats: st });
       const arr = srv.listOf(resp.BUSLOCATION_LIST && resp.BUSLOCATION_LIST.ITEM);
-      return { id, arr };
+      return { id, arr, retries: st.retries };
     }), 5);
     const locById = {};
     locResults.forEach((r, i) => {
@@ -192,6 +198,8 @@ module.exports = async function handler(req, res) {
         locById[r.id] = r.arr || [];
       }
     });
+    /* 매 스캔 노선 수신 커버리지(김경주님 피클 오탐 방지 규칙 ④) — locIds(운행 노선)별 busLocationInfo 성공/실패·재시도 집계 */
+    const routeCoverage = srv.summarizeRouteCoverage(locIds, locResults, (id) => (entById[id] ? entById[id].route : id));
 
     const lines = activeIds.map((id) => {
       const ent = entById[id];
@@ -264,6 +272,7 @@ module.exports = async function handler(req, res) {
       punctualTotal: Object.keys(bucket.punctualMap).length,
       failures: errors.length,
       errors: errors.slice(0, 5),
+      routeCoverage: routeCoverage,
     };
 
     const oldDays = await srv.redis(['SMEMBERS', DAYS_SET]);
