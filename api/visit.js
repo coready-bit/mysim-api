@@ -2,6 +2,30 @@
 // - UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN (또는 Vercel KV: KV_REST_API_URL / KV_REST_API_TOKEN)
 // - POST /api/visit  (name 파라미터 또는 JSON body) -> HINCRBY mysim:visits <name> 1 · HSET mysim:lastSeen <name> <epochMs>
 // - GET  /api/visit?name=... -> 현재 누적 횟수와 전체 맵(+ 마지막 접속 시각 맵 lastSeen)
+// - POST /api/visit { action: 'remove', name, adminToken } -> 관리자(이대연) 전용 1건 정리
+//     관리자 토큰은 /api/releases · /api/notices 와 같은 SHA-256 해시 검증(timingSafeEqual).
+//     HDEL mysim:visits <name> + HDEL mysim:lastSeen <name> 후 남은 맵을 돌려준다.
+//     BLOCKED_NAMES 영구 차단 목록과는 무관하다(이름을 차단하지 않고 기록만 지운다).
+
+const crypto = require('crypto');
+
+// 관리자 토큰 검증용 해시 — 토큰 원문은 저장하지 않는다(notices.js · releases.js 와 같은 값).
+const DEFAULT_ADMIN_TOKEN_SHA256 = '2ef41e0191843abca682d11d838129618a0095e70ce97fd6bc6f22b7f3ba7d9f';
+
+function adminTokenSha256() {
+  const env = String(process.env.MYSIM_ADMIN_TOKEN_SHA256 || '').trim().toLowerCase();
+  return /^[0-9a-f]{64}$/.test(env) ? env : DEFAULT_ADMIN_TOKEN_SHA256;
+}
+
+function adminTokenMatches(provided) {
+  if (typeof provided !== 'string') return false;
+  const t = provided.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(t)) return false;
+  const got = crypto.createHash('sha256').update(t).digest('hex');
+  const a = Buffer.from(got, 'hex');
+  const b = Buffer.from(adminTokenSha256(), 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 const REDIS_KEY = 'mysim:visits';
 const LAST_SEEN_KEY = 'mysim:lastSeen';
@@ -25,7 +49,7 @@ async function dropBlockedFromMap(all, key) {
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-admin-token');
   res.setHeader('Cache-Control', 'no-store');
 }
 
@@ -149,6 +173,30 @@ module.exports = async function handler(req, res) {
     const name = cleanName(Array.isArray(rawName) ? rawName[0] : rawName);
 
     if (req.method === 'POST') {
+      const action = String(body.action == null ? '' : body.action).trim();
+      if (action === 'remove') {
+        const headerToken = req.headers && (req.headers['x-admin-token'] || req.headers['X-Admin-Token']);
+        const token = body.adminToken != null ? body.adminToken : headerToken;
+        if (!adminTokenMatches(token)) {
+          return send(res, 401, { ok: false, error: 'BAD_ADMIN_TOKEN', message: '관리자 인증에 실패했습니다.' });
+        }
+        if (!name) return send(res, 400, { ok: false, error: 'NO_NAME', message: '이름이 필요합니다.' });
+        const [removedVisits, removedLast, rawAll, rawLast] = await redis([
+          ['HDEL', REDIS_KEY, name],
+          ['HDEL', LAST_SEEN_KEY, name],
+          ['HGETALL', REDIS_KEY],
+          ['HGETALL', LAST_SEEN_KEY],
+        ]);
+        const all = await dropBlockedFromMap(toAllMap(rawAll));
+        const last = await dropBlockedFromMap(toLastSeenMap(rawLast), LAST_SEEN_KEY);
+        const lastSeen = pickLastSeen(last, all);
+        const removed = { visits: Number(removedVisits) || 0, lastSeen: Number(removedLast) || 0 };
+        if (!removed.visits && !removed.lastSeen) {
+          return send(res, 404, { ok: false, error: 'NOT_FOUND', message: '해당 이름의 접속 기록이 없습니다.', name, all, lastSeen });
+        }
+        return send(res, 200, { ok: true, action: 'remove', name, removed, all, lastSeen });
+      }
+      if (action) return send(res, 400, { ok: false, error: 'BAD_ACTION', message: '지원하지 않는 action 입니다.' });
       if (!name) return send(res, 400, { ok: false, error: 'NO_NAME', message: '이름이 필요합니다.' });
       if (isBlockedName(name)) return send(res, 403, { ok: false, error: 'BLOCKED_NAME', message: '사용할 수 없는 이름입니다.' });
       const now = Date.now();

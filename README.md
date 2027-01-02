@@ -5,6 +5,7 @@
 - `GET/POST /api/visit` — 기사별 누적 방문 횟수 (Upstash Redis Hash `mysim:visits`) + 마지막 접속 시각 (Hash `mysim:lastSeen`, epoch ms) — 2027-01-02 추가
   - `POST /api/visit?name=` — 같은 Redis pipeline 1회 요청으로 `HINCRBY mysim:visits <name> 1` · `HSET mysim:lastSeen <name> <Date.now()>` · 두 맵의 `HGETALL`
   - `GET /api/visit?name=` — 같은 pipeline 1회로 두 맵 조회. 응답은 기존 `ok, name, count, all` 그대로 + `lastSeen: { [name]: epochMs }` 추가(하위 호환 · `admin`/`adin` 차단 이름과 `mysim:visits` 에 없는 이름은 빠진다)
+  - 관리자(이대연) 전용 `POST /api/visit { action: 'remove', name, adminToken }` (또는 `x-admin-token` 헤더) — 잘못 들어간 접속 기록 **1건 정리**. `/api/releases`·`/api/notices` 와 같은 `MYSIM_ADMIN_TOKEN_SHA256` 검증(timingSafeEqual), 토큰 없음/틀림 401 `BAD_ADMIN_TOKEN`. `HDEL mysim:visits <name>` + `HDEL mysim:lastSeen <name>` 후 남은 맵을 `200 { ok, action:'remove', name, removed:{ visits, lastSeen }, all, lastSeen }` 로 돌려준다. 지울 기록이 없으면 404 `NOT_FOUND`. `BLOCKED_NAMES`(영구 차단)와는 무관하며 이름을 차단하지 않는다(2027-01-02 `박종선2` 테스트 흔적 정리용으로 추가)
 - `GET /api/bis?ep=lineInfo|lineStationInfo|busLocationInfo&LINE_ID=...` — 광주 BIS 실시간 위치 중계 (인증키는 서버 환경변수 `GJ_BIS_SERVICE_KEY`)
 - `GET/POST /api/msg` — 관리자(비밀번호 1234) → 기사 메시지 발송·조회·읽음 확인·삭제 (Upstash Redis `mysim:msgs`, 최신순 최대 50건)
 - `GET /api/early-scan` — 조착레이더·시간준수 서버 수집 (55초 스로틀, 심야 05:00~23:55 밖 생략, `?force=1` 로 강제)
