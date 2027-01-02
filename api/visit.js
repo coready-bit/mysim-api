@@ -1,9 +1,10 @@
 // 마이심복 방문 횟수 API
 // - UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN (또는 Vercel KV: KV_REST_API_URL / KV_REST_API_TOKEN)
-// - POST /api/visit  (name 파라미터 또는 JSON body) -> HINCRBY mysim:visits <name> 1
-// - GET  /api/visit?name=... -> 현재 누적 횟수와 전체 맵
+// - POST /api/visit  (name 파라미터 또는 JSON body) -> HINCRBY mysim:visits <name> 1 · HSET mysim:lastSeen <name> <epochMs>
+// - GET  /api/visit?name=... -> 현재 누적 횟수와 전체 맵(+ 마지막 접속 시각 맵 lastSeen)
 
 const REDIS_KEY = 'mysim:visits';
+const LAST_SEEN_KEY = 'mysim:lastSeen';
 // 접속수 집계에서 영구 제외하는 이름 (관리자 모드 삭제로 쓸 수 없게 됨)
 const BLOCKED_NAMES = ['admin', 'adin'];
 
@@ -12,10 +13,10 @@ function isBlockedName(name) {
 }
 
 // 저장된 맵에서 차단 이름을 지우고(1회성 정리 포함) 응답 맵에서도 뺀다
-async function dropBlockedFromMap(all) {
+async function dropBlockedFromMap(all, key) {
   const stale = Object.keys(all).filter(isBlockedName);
   if (stale.length) {
-    await redis(['HDEL', REDIS_KEY].concat(stale));
+    await redis(['HDEL', key || REDIS_KEY].concat(stale));
     stale.forEach((k) => { delete all[k]; });
   }
   return all;
@@ -95,6 +96,31 @@ function toAllMap(raw) {
   return all;
 }
 
+function toLastSeenMap(raw) {
+  const out = {};
+  if (Array.isArray(raw)) {
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      const ms = Number(raw[i + 1]);
+      if (Number.isFinite(ms) && ms > 0) out[String(raw[i])] = ms;
+    }
+  } else if (raw && typeof raw === 'object') {
+    Object.keys(raw).forEach((k) => {
+      const ms = Number(raw[k]);
+      if (Number.isFinite(ms) && ms > 0) out[k] = ms;
+    });
+  }
+  return out;
+}
+
+// 누적 횟수 맵에 있는 이름만 lastSeen 으로 내보낸다(삭제된 계정·차단 이름 제외)
+function pickLastSeen(lastSeen, all) {
+  const out = {};
+  Object.keys(lastSeen).forEach((k) => {
+    if (Object.prototype.hasOwnProperty.call(all, k)) out[k] = lastSeen[k];
+  });
+  return out;
+}
+
 function readBody(req) {
   if (req.body != null && typeof req.body === 'object') return req.body;
   if (typeof req.body === 'string' && req.body.trim()) {
@@ -125,19 +151,30 @@ module.exports = async function handler(req, res) {
     if (req.method === 'POST') {
       if (!name) return send(res, 400, { ok: false, error: 'NO_NAME', message: '이름이 필요합니다.' });
       if (isBlockedName(name)) return send(res, 403, { ok: false, error: 'BLOCKED_NAME', message: '사용할 수 없는 이름입니다.' });
-      const [count, rawAll] = await redis([
+      const now = Date.now();
+      const [count, , rawAll, rawLast] = await redis([
         ['HINCRBY', REDIS_KEY, name, 1],
+        ['HSET', LAST_SEEN_KEY, name, String(now)],
         ['HGETALL', REDIS_KEY],
+        ['HGETALL', LAST_SEEN_KEY],
       ]);
       const all = await dropBlockedFromMap(toAllMap(rawAll));
       all[name] = Number(count) || all[name] || 1;
-      return send(res, 200, { ok: true, name, count: all[name], all });
+      const last = await dropBlockedFromMap(toLastSeenMap(rawLast), LAST_SEEN_KEY);
+      const lastSeen = pickLastSeen(last, all);
+      if (!lastSeen[name]) lastSeen[name] = now;
+      return send(res, 200, { ok: true, name, count: all[name], all, lastSeen });
     }
 
-    const rawAll = await redis(['HGETALL', REDIS_KEY]);
+    const [rawAll, rawLast] = await redis([
+      ['HGETALL', REDIS_KEY],
+      ['HGETALL', LAST_SEEN_KEY],
+    ]);
     const all = await dropBlockedFromMap(toAllMap(rawAll));
+    const last = await dropBlockedFromMap(toLastSeenMap(rawLast), LAST_SEEN_KEY);
+    const lastSeen = pickLastSeen(last, all);
     const count = name ? (all[name] || 0) : 0;
-    return send(res, 200, { ok: true, name: name || null, count, all });
+    return send(res, 200, { ok: true, name: name || null, count, all, lastSeen });
   } catch (e) {
     return send(res, e && e.code === 'NO_REDIS' ? 500 : 502, {
       ok: false,

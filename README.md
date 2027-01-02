@@ -2,7 +2,9 @@
 
 마이심복(을로운수 시내버스 운행 앱)용 무료 서버 (Vercel Serverless Functions).
 
-- `GET/POST /api/visit` — 기사별 누적 방문 횟수 (Upstash Redis Hash `mysim:visits`)
+- `GET/POST /api/visit` — 기사별 누적 방문 횟수 (Upstash Redis Hash `mysim:visits`) + 마지막 접속 시각 (Hash `mysim:lastSeen`, epoch ms) — 2027-01-02 추가
+  - `POST /api/visit?name=` — 같은 Redis pipeline 1회 요청으로 `HINCRBY mysim:visits <name> 1` · `HSET mysim:lastSeen <name> <Date.now()>` · 두 맵의 `HGETALL`
+  - `GET /api/visit?name=` — 같은 pipeline 1회로 두 맵 조회. 응답은 기존 `ok, name, count, all` 그대로 + `lastSeen: { [name]: epochMs }` 추가(하위 호환 · `admin`/`adin` 차단 이름과 `mysim:visits` 에 없는 이름은 빠진다)
 - `GET /api/bis?ep=lineInfo|lineStationInfo|busLocationInfo&LINE_ID=...` — 광주 BIS 실시간 위치 중계 (인증키는 서버 환경변수 `GJ_BIS_SERVICE_KEY`)
 - `GET/POST /api/msg` — 관리자(비밀번호 1234) → 기사 메시지 발송·조회·읽음 확인·삭제 (Upstash Redis `mysim:msgs`, 최신순 최대 50건)
 - `GET /api/early-scan` — 조착레이더·시간준수 서버 수집 (55초 스로틀, 심야 05:00~23:55 밖 생략, `?force=1` 로 강제)
