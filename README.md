@@ -11,7 +11,7 @@
 - `GET /api/early-scan` — 조착레이더·시간준수 서버 수집 (55초 스로틀, 심야 05:00~23:55 밖 생략, `?force=1` 로 강제)
   - 배차표·배차이력·시간표는 `https://coready-bit.github.io/coready/data/*.json` 에서 10분 Redis 캐시로 읽는다
   - lineInfo(24h) · lineStationInfo(노선별 24h) · busLocationInfo(현재 운행 회차가 있는 노선만)
-  - 판정 기준은 앱(`work/bus-template.html`)과 같다: 조기도착 8~40분 · 지연도착 10분 이상 늦음(diffMin ≤ -10) · 정착(-9~7) · 시간준수(-9~7 — 지연도착 -10 이하와 겹치지 않게 -9분까지)
+  - 판정 기준은 앱(`work/bus-template.html`)과 같다: 조기도착 8~40분 · 지연도착 8분 이상 늦음(diffMin ≤ -8) · 정착(-7~7) · 시간준수(-7~7 — 지연도착 -8 이하와 겹치지 않게 -7분까지)
   - **평일/공휴일 시간표 판정(`schDayType`)**: 토·일요일 + `KR_HOLIDAYS`(대한민국 법정공휴일·대체공휴일, 2026년 22일·2027년 24일) → `holiday`. 응답에 `dayType`(`holiday`|`weekday`)을 포함한다. 앱(`work/bus-template.html`)의 `KR_HOLIDAYS`·`schDayType`과 같은 목록
   - Redis 저장: `mysim:early:day:<YYYY-MM-DD>`(60일, `{ items, ontimeMap, lateMap, punctualMap, earlyDep, lastScan, scanCount, live }`), `mysim:early:days`(Set), `mysim:early:latest`, `mysim:early:last_scan_ts`, 캐시 키 `mysim:early:cache:*` · `mysim:early:last:*` · `mysim:early:st:<LINE_ID>` · `mysim:early:lineinfo` — `items` 상한 1000건(이른 아침 기록이 밀려나지 않도록 200→1000)
   - **BIS 호출 재시도 · 노선 수신 커버리지(2027-01-02, 김경주님 피클 오탐 방지 규칙 ④)**: `lineInfo`·`lineStationInfo`·`busLocationInfo` 호출이 간헐적 빈 응답(`body: ""`)·네트워크 오류·일시적 5xx/타임아웃·JSON 파싱 실패면 **0.25초 대기 후 최대 2회 재시도**(총 3회 시도 · 시도당 타임아웃 5초 상한, 기존 8초 → 5초). 정상 응답(버스 0대인 빈 목록 포함)·`NODATA_ERROR`·429/한도 초과는 재시도하지 않는다(정상 응답은 재시도 0회 즉시 반환). 매 스캔 `locIds`(운행 노선)별 `busLocationInfo` 수신 결과를 `routeCoverage: { ok, total, failed, retried, retries }` 로 집계해 `mysim:early:latest` 와 `/api/early-scan` 응답에 저장하고 `/api/early` 응답에도 `routeCoverage` 로 노출한다(`failed`=수신 실패 노선 번호 배열, `retried`=한 번 이상 재시도한 노선 수, `retries`=재시도 횟수 합). Redis 쓰기 키는 늘지 않는다(기존 `latest` JSON 에 필드 추가만)
